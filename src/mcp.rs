@@ -185,3 +185,105 @@ fn permission_and_protocol() {
         "helion_slides_suggest"
     );
 }
+
+#[test]
+#[ignore = "requires isolated D-Bus session and GTK display"]
+fn desktop_permissions() {
+    use gtk::{
+        Application, ApplicationWindow, Button, CheckButton, HeaderBar, Orientation, Widget,
+    };
+    gtk::init().unwrap();
+    let app = Application::builder()
+        .application_id("io.github.exo273.CoreTest")
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let win = ApplicationWindow::builder()
+        .application(&app)
+        .title("Prueba")
+        .build();
+    let body = gtk::Box::new(Orientation::Horizontal, 0);
+    win.set_child(Some(&body));
+    let bar = HeaderBar::new();
+    win.set_titlebar(Some(&bar));
+    let result = Rc::new(RefCell::new(String::new()));
+    let out = result.clone();
+    let reset = crate::panel::attach(
+        &win,
+        &bar,
+        &body,
+        crate::panel::Document {
+            path: Box::new(|| None),
+            text: Box::new(|| "Prueba ñ".into()),
+            insert: Box::new(move |s| {
+                out.replace(s.into());
+            }),
+            insert_label: "Insertar",
+        },
+    );
+    win.present();
+    fn find(w: &Widget, s: &str) -> Option<Widget> {
+        if w.downcast_ref::<CheckButton>()
+            .and_then(|b| b.label())
+            .as_deref()
+            == Some(s)
+            || w.downcast_ref::<Button>()
+                .and_then(|b| b.label())
+                .as_deref()
+                == Some(s)
+        {
+            return Some(w.clone());
+        }
+        let mut it = w.first_child();
+        while let Some(v) = it {
+            if let Some(item) = find(&v, s) {
+                return Some(item);
+            }
+            it = v.next_sibling()
+        }
+        None
+    }
+    let call = |m: &str, args: Value| -> Res<Value> {
+        let bus = app.dbus_connection().unwrap();
+        let v = glib::MainContext::default()
+            .block_on(bus.call_future(
+                Some("io.github.exo273.CoreTest"),
+                OBJECT,
+                INTERFACE,
+                "Call",
+                Some(&(m, args.to_string()).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                2000,
+            ))
+            .unwrap();
+        serde_json::from_str(&v.get::<(String,)>().unwrap().0).unwrap()
+    };
+    assert_eq!(call("list", json!({})).unwrap(), json!([]));
+    let check = |s: &str| {
+        find(body.upcast_ref(), s)
+            .unwrap()
+            .downcast::<CheckButton>()
+            .unwrap()
+            .set_active(true)
+    };
+    check("Compartir texto por MCP");
+    let id = call("list", json!({})).unwrap()[0]["id"].clone();
+    assert_eq!(
+        call("read", json!({"id":id,"offset":7})).unwrap()["text"],
+        "ñ"
+    );
+    let arg = json!({"id":id,"text":"Revisado"});
+    assert!(call("suggest", arg.clone()).is_err());
+    check("Permitir propuestas");
+    call("suggest", arg.clone()).unwrap();
+    assert!(result.borrow().is_empty());
+    find(body.upcast_ref(), "Insertar")
+        .unwrap()
+        .downcast::<Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(*result.borrow(), "Revisado");
+    reset();
+    assert!(call("read", arg).is_err());
+    win.close();
+}

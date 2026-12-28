@@ -90,11 +90,13 @@ impl Panel {
         self.generation.set(self.generation.get() + 1);
         self.shared.set_active(false);
         self.suggestions.set_active(false);
+        self.key.set_text("");
         self.include.set_active(false);
         self.log.buffer().set_text("");
         self.proposal.buffer().set_text("");
         self.question.set_text("");
         self.status.set_text("");
+        self.info.set_text(self.provider().hint());
         self.actions.set_visible(false);
         self.incoming.take();
         self.ticks.set(0);
@@ -183,6 +185,8 @@ impl Panel {
         let generation = self.generation.get();
         self.send.set_sensitive(false);
         self.agent.set_sensitive(false);
+        self.address.set_sensitive(false);
+        self.model.set_sensitive(false);
         self.info.set_text("Consultando…");
         glib::spawn_future_local(async move {
             let result = if let Some(api) = api {
@@ -203,6 +207,8 @@ impl Panel {
             let Some(p) = weak.upgrade() else { return };
             p.send.set_sensitive(true);
             p.agent.set_sensitive(true);
+            p.address.set_sensitive(true);
+            p.model.set_sensitive(true);
             p.refresh();
             if generation != p.generation.get() {
                 return;
@@ -225,7 +231,7 @@ impl Panel {
         });
         Ok(())
     }
-    fn sync(self: &Rc<Self>, force: bool) {
+    fn sync(self: &Rc<Self>, force: bool, manual: bool) {
         self.refresh();
         if self.busy.get() {
             return;
@@ -254,7 +260,16 @@ impl Panel {
         let weak = Rc::downgrade(self);
         let generation = self.generation.get();
         glib::spawn_future_local(async move {
-            let result = cloud::sync(&path, &location, auto, review.as_ref()).await;
+            let result = async {
+                let dir = cloud::folder(&location)?;
+                let window = weak
+                    .upgrade()
+                    .and_then(|p| p.window.upgrade())
+                    .filter(|w| manual && w.is_active());
+                cloud::mount(&dir, window.as_ref().map(|w| w.upcast_ref())).await?;
+                cloud::sync(&path, &location, auto, review.as_ref()).await
+            }
+            .await;
             let Some(p) = weak.upgrade() else { return };
             p.busy.set(false);
             p.location.set_sensitive(true);
@@ -266,7 +281,11 @@ impl Panel {
             match result {
                 Ok(cloud::Outcome::Done(msg)) => {
                     p.incoming.take();
-                    p.status.set_text(msg)
+                    if manual && let Err(e) = cloud::prefer(&location) {
+                        p.status.set_text(&e)
+                    } else {
+                        p.status.set_text(msg)
+                    }
                 }
                 Ok(cloud::Outcome::Review(remote)) => {
                     p.status.set_text("Hay otra versión en Nextcloud. Guardamos una copia para comparar. El archivo abierto sigue intacto.");
@@ -379,6 +398,9 @@ pub fn attach(
     inner.set_margin_top(12);
     inner.set_margin_bottom(12);
     p.root.set_child(Some(&inner));
+    let heading = label("Helion Core");
+    heading.add_css_class("heading");
+    inner.append(&heading);
     let switch = gtk::StackSwitcher::builder()
         .stack(&p.tabs)
         .halign(gtk::Align::Center)
@@ -412,6 +434,10 @@ pub fn attach(
     chat.append(&p.info);
     chat.append(&scroll(&p.log, 160));
     chat.append(&p.include);
+    let privacy = label("Se incluye el historial del chat. Bórralo para empezar sin contexto.");
+    privacy.add_css_class("dim-label");
+    privacy.add_css_class("caption");
+    chat.append(&privacy);
     p.include.set_tooltip_text(Some(
         "Hasta 32 000 caracteres. El historial del chat se incluye en las siguientes consultas.",
     ));
@@ -422,6 +448,14 @@ pub fn attach(
         p.generation.set(p.generation.get() + 1);
         p.log.buffer().set_text("");
         p.info.set_text(p.provider().hint());
+    });
+    let weak = Rc::downgrade(&p);
+    p.address.connect_changed(move |_| {
+        if let Some(p) = weak.upgrade() {
+            p.key.set_text("");
+            p.include.set_active(false);
+            p.log.buffer().set_text("");
+        }
     });
     p.agent.set_selected(providers::preferred());
     p.configure();
@@ -468,7 +502,7 @@ pub fn attach(
     });
     sync.append(&p.automatic);
     sync.append(&label("Pulsa Sincronizar para vincular este archivo. Si activas la opción automática se revisará cada minuto mientras esté abierto."));
-    action(&sync, "Sincronizar ahora", &p, |p| p.sync(false));
+    action(&sync, "Sincronizar ahora", &p, |p| p.sync(false, true));
     let w = Rc::downgrade(&p);
     p.automatic.connect_toggled(move |a| {
         if let Some(p) = w.upgrade()
@@ -495,7 +529,7 @@ pub fn attach(
         }
     });
     action(&p.actions, "Reemplazar remota con la local", &p, |p| {
-        p.sync(true)
+        p.sync(true, true)
     });
     action(&sync, "Historial de Nextcloud", &p, |p| {
         if let Some(path) = (p.doc.path)() {
@@ -566,7 +600,7 @@ pub fn attach(
             {
                 let (uri, enabled) = cloud::settings(&path);
                 if enabled && uri == p.location.text() {
-                    p.sync(false)
+                    p.sync(false, false)
                 }
             }
         }

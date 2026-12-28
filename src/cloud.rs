@@ -189,7 +189,7 @@ pub async fn sync(
         auto,
     };
     save(&record(path), &serde_json::to_vec(&link).unwrap())?;
-    prefer(destination)?;
+
     Ok(Outcome::Done(message))
 }
 #[cfg(test)]
@@ -236,4 +236,19 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(cfg()).unwrap();
     }
+}
+
+/// Use the desktop keyring rather than storing credentials with a link.
+pub async fn mount(dir: &gio::File, win: Option<&gtk::Window>) -> Res<()> {
+    if dir.has_uri_scheme("davs") {
+        let op = win.map(|w| gtk::MountOperation::new(Some(w)));
+        if let Err(e) = dir
+            .mount_enclosing_volume_future(gio::MountMountFlags::NONE, op.as_ref())
+            .await
+            && !e.matches(gio::IOErrorEnum::AlreadyMounted)
+        {
+            return Err(e.to_string());
+        }
+    }
+    Ok(())
 }
