@@ -160,7 +160,9 @@ pub fn desktop(app: &str, bus: &str, version: &str) {
                     5000,
                     gio::Cancellable::NONE,
                 )
-                .map_err(|_| format!("Abre Helion {app} y habilita MCP en el panel lateral."))?;
+                .map_err(|_| {
+                    format!("Abre Helion {app} y habilita MCP en Inicio → Configuración → MCP.")
+                })?;
             let (data,) = v.get::<(String,)>().ok_or("Respuesta no válida")?;
             serde_json::from_str::<Res<Value>>(&data).map_err(|e| e.to_string())?
         })
@@ -259,8 +261,15 @@ fn desktop_permissions() {
         serde_json::from_str(&v.get::<(String,)>().unwrap().0).unwrap()
     };
     assert_eq!(call("list", json!({})).unwrap(), json!([]));
+    for name in ["Compartir texto por MCP", "Sincronizar ahora"] {
+        assert!(find(body.upcast_ref(), name).is_none());
+    }
+    let prefs = ApplicationWindow::builder().application(&app).build();
+    let settings = crate::panel::documents(true);
+    prefs.set_child(Some(&settings));
+    prefs.present();
     let check = |s: &str| {
-        find(body.upcast_ref(), s)
+        find(settings.upcast_ref(), s)
             .unwrap()
             .downcast::<CheckButton>()
             .unwrap()
@@ -275,6 +284,7 @@ fn desktop_permissions() {
     let arg = json!({"id":id,"text":"Revisado"});
     assert!(call("suggest", arg.clone()).is_err());
     check("Permitir propuestas");
+    prefs.set_visible(false);
     call("suggest", arg.clone()).unwrap();
     assert!(result.borrow().is_empty());
     find(body.upcast_ref(), "Insertar")
@@ -283,7 +293,16 @@ fn desktop_permissions() {
         .unwrap()
         .emit_clicked();
     assert_eq!(*result.borrow(), "Revisado");
+    prefs.present();
+    assert!(
+        find(settings.upcast_ref(), "Compartir texto por MCP")
+            .unwrap()
+            .downcast::<CheckButton>()
+            .unwrap()
+            .is_active()
+    );
     reset();
     assert!(call("read", arg).is_err());
+    prefs.close();
     win.close();
 }

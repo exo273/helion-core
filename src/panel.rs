@@ -18,7 +18,9 @@ struct Panel {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     root: ScrolledWindow,
     toggle: gtk::ToggleButton,
-    tabs: gtk::Stack,
+    sync_page: Column,
+    access_page: Column,
+    preferred: RefCell<String>,
     shared: CheckButton,
     suggestions: CheckButton,
     include: CheckButton,
@@ -86,6 +88,24 @@ fn action(row: &Column, s: &str, p: &Rc<Panel>, f: impl Fn(&Rc<Panel>) + 'static
     row.append(&button);
 }
 impl Panel {
+    fn sync_window(&self) -> Option<gtk::Window> {
+        self.location.root()?.downcast().ok()
+    }
+    fn default_changed(&self) {
+        let new = cloud::preferred();
+        let old = self.preferred.replace(new.clone());
+        if old != new
+            && !self.busy.get()
+            && self.location.text() == old
+            && self
+                .last
+                .borrow()
+                .as_ref()
+                .is_none_or(|path| !cloud::linked(path))
+        {
+            self.location.set_text(&new);
+        }
+    }
     fn reset(&self) {
         self.generation.set(self.generation.get() + 1);
         self.shared.set_active(false);
@@ -105,6 +125,7 @@ impl Panel {
             .as_deref()
             .map(cloud::settings)
             .unwrap_or_else(|| (cloud::preferred(), false));
+        self.preferred.replace(cloud::preferred());
         self.automatic.set_sensitive(path.is_some());
         self.automatic.set_active(auto);
         self.location.set_text(&location);
@@ -264,9 +285,9 @@ impl Panel {
                 let dir = cloud::folder(&location)?;
                 let window = weak
                     .upgrade()
-                    .and_then(|p| p.window.upgrade())
-                    .filter(|w| manual && w.is_active());
-                cloud::mount(&dir, window.as_ref().map(|w| w.upcast_ref())).await?;
+                    .and_then(|p| p.sync_window())
+                    .filter(|_| manual);
+                cloud::mount(&dir, window.as_ref()).await?;
                 cloud::sync(&path, &location, auto, review.as_ref()).await
             }
             .await;
@@ -291,7 +312,11 @@ impl Panel {
                     p.status.set_text("Hay otra versión en Nextcloud. Guardamos una copia para comparar. El archivo abierto sigue intacto.");
                     p.incoming.replace(Some(remote));
                     p.actions.set_visible(true);
-                    p.toggle.add_css_class("suggested-action");
+                    if let Some(win) = p.window.upgrade()
+                        && let Some(logo) = win.titlebar().and_then(|bar| find_logo(&bar))
+                    {
+                        logo.add_css_class("suggested-action");
+                    }
                 }
                 Err(e) => p.status.set_text(&e),
             }
@@ -332,13 +357,122 @@ impl Panel {
                     return Err("Ya hay una propuesta pendiente".into());
                 }
                 self.proposal.buffer().set_text(s);
-                self.tabs.set_visible_child_name("mcp");
+
                 self.toggle.set_active(true);
                 Ok(json!({"pending":true}))
             }
             _ => Err("Operación no permitida".into()),
         }
     }
+}
+thread_local! {
+    static PANELS:RefCell<Vec<std::rc::Weak<Panel>>>=const{RefCell::new(Vec::new())};
+}
+fn find_logo(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.widget_name() == "helion-launcher" {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(b) = find_logo(&c) {
+            return Some(b);
+        }
+        child = c.next_sibling()
+    }
+    None
+}
+pub(crate) fn update_default() {
+    PANELS.with_borrow(|v| {
+        for panel in v.iter().filter_map(|w| w.upgrade()) {
+            panel.default_changed()
+        }
+    });
+}
+
+// Settings borrows the editor's controls only while this page is displayed.
+// Closing Home must neither grant nor revoke document access.
+pub(crate) fn documents(mcp: bool) -> Column {
+    let list = column();
+    list.connect_map(move |list| {
+        PANELS.with_borrow(|v| {
+            for (index, p) in v.iter().filter_map(|w| w.upgrade()).enumerate() {
+                let Some(win) = p.window.upgrade().filter(|w| w.is_visible()) else {
+                    continue;
+                };
+                p.refresh();
+                let page = if mcp {
+                    &p.access_page
+                } else {
+                    p.default_changed();
+                    if let Some(b) = win.titlebar().and_then(|bar| find_logo(&bar)) {
+                        b.remove_css_class("suggested-action")
+                    }
+                    &p.sync_page
+                };
+                if page.parent().is_some() {
+                    continue;
+                }
+                let group = column();
+                win.bind_property("visible", &group, "visible")
+                    .sync_create()
+                    .build();
+                group.append(&gtk::Separator::new(Horizontal));
+                let title = Label::builder().xalign(0.).wrap(true).build();
+                title.add_css_class("heading");
+                win.bind_property("title", &title, "label")
+                    .transform_to(move |_, s: Option<String>| {
+                        Some(format!("{}  ·  {}", index + 1, s.unwrap_or_default()))
+                    })
+                    .sync_create()
+                    .build();
+                group.append(&title);
+                let location = Label::builder()
+                    .xalign(0.)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .build();
+                location.add_css_class("dim-label");
+                let weak = Rc::downgrade(&p);
+                let update = move |l: &Label| {
+                    let path = weak.upgrade().and_then(|p| (p.doc.path)());
+                    l.set_visible(path.is_some());
+                    if let Some(path) = path {
+                        l.set_text(&path.to_string_lossy())
+                    }
+                };
+                update(&location);
+                let weak = location.downgrade();
+                title.connect_label_notify(move |_| {
+                    if let Some(l) = weak.upgrade() {
+                        update(&l)
+                    }
+                });
+                group.append(&location);
+                group.append(page);
+                list.append(&group);
+            }
+        });
+        if list.first_child().is_none() {
+            list.append(
+                &Label::builder()
+                    .label(tr(
+                        "Abre un archivo para configurar sus permisos y su sincronización.",
+                    ))
+                    .wrap(true)
+                    .build(),
+            )
+        }
+    });
+    list.connect_unmap(|list| {
+        while let Some(c) = list.first_child() {
+            if let Some(group) = c.downcast_ref::<Column>()
+                && let Some(page) = group.last_child()
+            {
+                group.remove(&page);
+            }
+            list.remove(&c)
+        }
+    });
+    list
 }
 pub fn attach(
     win: &gtk::ApplicationWindow,
@@ -355,10 +489,12 @@ pub fn attach(
             .visible(false)
             .build(),
         toggle: gtk::ToggleButton::builder()
-            .icon_name("network-server-symbolic")
-            .tooltip_text("Helion Core · Chat, Nextcloud y MCP")
+            .icon_name("chat-message-new-symbolic")
+            .tooltip_text("Helion Core · Chat")
             .build(),
-        tabs: gtk::Stack::builder().vhomogeneous(false).build(),
+        sync_page: column(),
+        access_page: column(),
+        preferred: Default::default(),
         shared: CheckButton::with_label("Compartir texto por MCP"),
         suggestions: CheckButton::with_label("Permitir propuestas"),
         include: CheckButton::with_label("Incluir texto del archivo"),
@@ -398,21 +534,18 @@ pub fn attach(
     inner.set_margin_top(12);
     inner.set_margin_bottom(12);
     p.root.set_child(Some(&inner));
-    let heading = label("Helion Core");
+    let heading = label("Helion Core · Chat");
     heading.add_css_class("heading");
     inner.append(&heading);
-    let switch = gtk::StackSwitcher::builder()
-        .stack(&p.tabs)
-        .halign(gtk::Align::Center)
-        .build();
-    inner.append(&switch);
-    inner.append(&p.tabs);
     let chat = column();
-    let sync = column();
-    let access = column();
-    p.tabs.add_titled(&chat, Some("chat"), "Chat");
-    p.tabs.add_titled(&sync, Some("cloud"), "Nextcloud");
-    p.tabs.add_titled(&access, Some("mcp"), "MCP");
+    chat.set_vexpand(true);
+    inner.append(&chat);
+    let sync = p.sync_page.clone();
+    let access = p.access_page.clone();
+    PANELS.with_borrow_mut(|v| {
+        v.retain(|w| w.strong_count() > 0);
+        v.push(Rc::downgrade(&p))
+    });
     chat.append(&p.agent);
     chat.append(&p.address);
     chat.append(&p.model);
@@ -487,7 +620,7 @@ pub fn attach(
         if p.busy.get() {
             return;
         }
-        let Some(win) = p.window.upgrade() else {
+        let Some(win) = p.sync_window() else {
             return;
         };
         let weak = Rc::downgrade(p);
@@ -544,15 +677,30 @@ pub fn attach(
     access.append(&label("Los clientes MCP locales podrán leer el texto de esta ventana hasta que retires el permiso o la cierres."));
     access.append(&p.shared);
     access.append(&p.suggestions);
+    let suggestions = p.suggestions.clone();
+    p.shared.connect_toggled(move |b| {
+        if !b.is_active() {
+            suggestions.set_active(false)
+        }
+    });
     p.shared
         .bind_property("active", &p.suggestions, "sensitive")
         .sync_create()
         .build();
-    access.append(&label(
+    let review = column();
+    review.set_visible(false);
+    chat.insert_child_after(&review, Some(&p.info));
+    let weak = review.downgrade();
+    p.proposal.buffer().connect_changed(move |buffer| {
+        if let Some(row) = weak.upgrade() {
+            row.set_visible(buffer.char_count() > 0)
+        }
+    });
+    review.append(&label(
         "Propuesta del agente · revisa el texto antes de insertarlo.",
     ));
-    access.append(&scroll(&p.proposal, 140));
-    action(&access, p.doc.insert_label, &p, |p| {
+    review.append(&scroll(&p.proposal, 140));
+    action(&review, p.doc.insert_label, &p, |p| {
         p.refresh();
         let s = text(&p.proposal);
         if !s.trim().is_empty() {
@@ -560,7 +708,7 @@ pub fn attach(
             p.proposal.buffer().set_text("")
         }
     });
-    action(&access, "Descartar", &p, |p| {
+    action(&review, "Descartar", &p, |p| {
         p.proposal.buffer().set_text("")
     });
     let w = Rc::downgrade(&p);
@@ -574,6 +722,15 @@ pub fn attach(
     ) {
         p.shared.set_sensitive(false);
         access.append(&label(&e))
+    }
+    for page in [&sync, &access] {
+        let mut child = page.first_child();
+        while let Some(c) = child {
+            if let Some(l) = c.downcast_ref::<Label>() {
+                l.set_max_width_chars(78)
+            }
+            child = c.next_sibling();
+        }
     }
     p.reset();
     let w = Rc::downgrade(&p);

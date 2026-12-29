@@ -61,6 +61,9 @@ pub fn prefer(s: &str) -> Res<()> {
     folder(s)?;
     save(&cfg().join("nextcloud"), s.as_bytes())
 }
+pub(crate) fn linked(path: &Path) -> bool {
+    !load(path).folder.is_empty()
+}
 pub fn settings(path: &Path) -> (String, bool) {
     let l = load(path);
     (

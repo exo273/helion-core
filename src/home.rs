@@ -119,10 +119,22 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     let start = gtk::CheckButton::with_label(tr("Mostrar esta pantalla al iniciar"));
     let initial = Preferences::load();
     start.set_active(initial.startup);
-    page.append(&start);
-    page.append(&gtk::Separator::new(Horizontal));
-    page.append(&label("Nextcloud", "title-3"));
-    page.append(&label(
+    let sections = gtk::Stack::builder().vhomogeneous(false).build();
+    let switch = gtk::StackSwitcher::builder()
+        .stack(&sections)
+        .halign(gtk::Align::Start)
+        .build();
+    page.append(&switch);
+    page.append(&sections);
+    let general = Row::new(Vertical, 12);
+    let cloud_page = Row::new(Vertical, 12);
+    sections.add_titled(&general, Some("general"), tr("General"));
+    sections.add_titled(&cloud_page, Some("cloud"), "Nextcloud");
+    sections.add_titled(&panel::documents(true), Some("mcp"), "MCP");
+    general.append(&start);
+    cloud_page.append(&gtk::Separator::new(Horizontal));
+    cloud_page.append(&label("Nextcloud", "title-3"));
+    cloud_page.append(&label(
         "Carpeta predeterminada para nuevos vínculos. Activa la sincronización en cada archivo.",
         "dim-label",
     ));
@@ -154,9 +166,10 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     });
     line.append(&entry);
     line.append(&pick);
-    page.append(&line);
-    page.append(&gtk::Separator::new(Horizontal));
-    page.append(&label("Impresoras", "title-3"));
+    cloud_page.append(&line);
+
+    general.append(&gtk::Separator::new(Horizontal));
+    general.append(&label("Impresoras", "title-3"));
     let p = &initial.printing;
     let names = gtk::StringList::new(&[tr("Predeterminada del sistema")]);
     let printers = gtk::DropDown::new(Some(names.clone()), gtk::Expression::NONE);
@@ -179,7 +192,7 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
         },
         false,
     );
-    page.append(&printers);
+    general.append(&printers);
     let gray = gtk::CheckButton::with_label(tr("Escala de grises"));
     gray.set_active(p.grayscale);
     let both = gtk::CheckButton::with_label(tr("Doble cara · borde largo"));
@@ -187,7 +200,7 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     let row = Row::new(Horizontal, 12);
     row.append(&gray);
     row.append(&both);
-    page.append(&row);
+    general.append(&row);
     if glib::find_program_in_path("gnome-control-center").is_some() {
         let b = button(
             "preferences-system-symbolic",
@@ -198,9 +211,9 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
                 .arg("printers")
                 .spawn();
         });
-        page.append(&b)
+        general.append(&b)
     }
-    page.append(&gtk::Separator::new(Horizontal));
+    general.append(&gtk::Separator::new(Horizontal));
     let footer = Row::new(Horizontal, 12);
     let status = label("", "dim-label");
     status.set_hexpand(true);
@@ -210,6 +223,14 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     footer.append(&status);
     footer.append(&apply);
     page.append(&footer);
+    let files = panel::documents(false);
+    files.set_visible(false);
+    page.append(&files);
+    let controls = footer.clone();
+    sections.connect_visible_child_name_notify(move |s| {
+        files.set_visible(s.visible_child_name().as_deref() == Some("cloud"));
+        controls.set_visible(s.visible_child_name().as_deref() != Some("mcp"))
+    });
     let timer = Rc::new(std::cell::RefCell::new(None::<glib::SourceId>));
     let timer_for_clear = timer.clone();
     let clear = move || {
@@ -258,6 +279,7 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
             return;
         }
         before.replace(prefs);
+        panel::update_default();
         status.set_css_classes(&["success", "heading"]);
         status.set_text(tr("Guardado"));
         let weak = status.downgrade();
@@ -281,6 +303,7 @@ pub fn logo(image: &gtk::Image, show: impl Fn() + 'static) -> Button {
         .tooltip_text(tr("Inicio"))
         .build();
     b.add_css_class("flat");
+    b.set_widget_name("helion-launcher");
     b.connect_clicked(move |_| show());
     b
 }
