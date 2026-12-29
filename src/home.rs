@@ -328,9 +328,15 @@ pub fn show(
         .column_spacing(6)
         .row_spacing(6)
         .build();
-    for t in templates {
+    let keys = gtk::EventControllerKey::new();
+    let first = gtk::glib::WeakRef::<Button>::new();
+    for (i, t) in templates.into_iter().enumerate() {
         let tile = Row::new(Vertical, 10);
         t.preview.set_size_request(104, 114);
+        tile.set_margin_top(12);
+        tile.set_margin_bottom(12);
+        t.preview.set_margin_start(8);
+        t.preview.set_margin_end(8);
         tile.append(&t.preview);
         let text = label(t.name, "heading");
         text.set_justify(gtk::Justification::Center);
@@ -339,6 +345,9 @@ pub fn show(
         tile.append(&text);
         let b = Button::builder().child(&tile).build();
         b.add_css_class("card");
+        if i == 0 {
+            first.set(Some(&b));
+        }
         let parent = win.downgrade();
         b.connect_clicked(move |_| {
             (t.create)();
@@ -348,6 +357,24 @@ pub fn show(
         });
         grid.insert(&b, -1)
     }
+    keys.connect_key_pressed(move |_, key, _, state| {
+        if state.intersection(gtk::accelerator_get_default_mod_mask())
+            == gtk::gdk::ModifierType::CONTROL_MASK
+        {
+            match key {
+                gtk::gdk::Key::o => browse.emit_clicked(),
+                gtk::gdk::Key::n => {
+                    if let Some(b) = first.upgrade() {
+                        b.emit_clicked()
+                    }
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win.add_controller(keys);
     home.append(&grid);
     home.append(&label("Recientes", "title-2"));
     let mut count = 0;
