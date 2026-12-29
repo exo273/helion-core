@@ -36,3 +36,9 @@ dbus-run-session -- xvfb-run -a cargo test --locked desktop_permissions -- --ign
 ```
 
 Para integrar un nuevo editor, conecta `panel::Document` con funciones de ruta, lectura e inserción deshacible, conserva el callback de reinicio al cambiar de archivo y haz que `--mcp` llame a `mcp::desktop` antes del arranque gráfico.
+
+## Inicio compartido
+
+Docs, Slides y Sheets usan `home::show` al iniciar sin archivo. El logotipo del editor vuelve a abrir Inicio en otra ventana. Las aplicaciones aportan miniaturas y acciones de creación. Los 12 archivos recientes se gestionan por aplicación.
+
+En **Configuración** se puede omitir Inicio, indicar una carpeta local sincronizada o una URL WebDAV de Nextcloud y elegir impresora, escala de grises y dúplex. Las preferencias se guardan en el directorio de configuración de Helion Core. Guardar la ruta no vincula ni envía documentos. Cada archivo conserva su propia configuración de sincronización. La impresora debe admitir las opciones solicitadas.

@@ -17,9 +17,8 @@ fn tr(s: &str) -> &str {
 }
 #[cfg(test)]
 fn cfg() -> PathBuf {
-    static TEMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    TEMP.get_or_init(|| std::env::temp_dir().join(glib::uuid_string_random().as_str()))
-        .clone()
+    thread_local! {static TEMP:PathBuf=std::env::temp_dir().join(glib::uuid_string_random().as_str());}
+    TEMP.with(Clone::clone)
 }
 #[cfg(not(test))]
 fn cfg() -> PathBuf {
@@ -38,3 +37,4 @@ fn save(path: &Path, bytes: &[u8]) -> Res<()> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+pub mod home;
