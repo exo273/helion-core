@@ -28,7 +28,7 @@ pub fn enabled() -> bool {
     !cfg().join("skip-home").exists()
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default, PartialEq)]
 struct Print {
     printer: String,
     grayscale: bool,
@@ -66,47 +66,60 @@ fn button(icon: &str, s: &str) -> Button {
     row.append(&label(s, "heading"));
     Button::builder().child(&row).build()
 }
-fn action(row: &Row, s: &str, f: impl Fn() -> Res<()> + 'static) {
-    let b = Button::with_label(tr(s));
-    b.add_css_class("suggested-action");
-    let status = label("", "dim-label");
-    b.connect_clicked({
-        let status = status.clone();
-        move |_| match f() {
-            Ok(()) => status.set_text(tr("Guardado")),
-            Err(e) => status.set_text(&e),
+struct Preferences {
+    startup: bool,
+    destination: String,
+    printing: Print,
+}
+impl Preferences {
+    fn load() -> Self {
+        Self {
+            startup: enabled(),
+            destination: cloud::preferred(),
+            printing: print(),
         }
-    });
-    let line = Row::new(Horizontal, 12);
-    line.append(&b);
-    line.append(&status);
-    row.append(&line)
+    }
+    // Only update sections edited here. Another editor may have changed the others.
+    fn apply(&self, before: &Self) -> Res<()> {
+        if self.destination != before.destination {
+            let path = &self.destination;
+            if path.is_empty() {
+                save(&cfg().join("nextcloud"), b"")?;
+            } else {
+                if path.starts_with('/') && !Path::new(path).is_dir() {
+                    return Err(tr("Carpeta no disponible").into());
+                }
+                cloud::prefer(path)?;
+            }
+        }
+        if self.printing != before.printing {
+            save(
+                &cfg().join("print.json"),
+                &serde_json::to_vec(&self.printing).map_err(|e| e.to_string())?,
+            )?;
+        }
+        if self.startup != before.startup {
+            let path = cfg().join("skip-home");
+            if self.startup {
+                match fs::remove_file(path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+                    _ => {}
+                }
+            } else {
+                save(&path, b"1")?;
+            }
+        }
+        Ok(())
+    }
 }
 #[allow(deprecated)]
 fn settings(win: &gtk::ApplicationWindow) -> Row {
     let page = Row::new(Vertical, 12);
     page.append(&label("Helion Core", "title-1"));
     let start = gtk::CheckButton::with_label(tr("Mostrar esta pantalla al iniciar"));
-    start.set_active(enabled());
-    let warning = label("", "error");
-    warning.set_visible(false);
-    start.connect_toggled({
-        let warning = warning.clone();
-        move |b| {
-            let path = cfg().join("skip-home");
-            let result = if b.is_active() {
-                fs::remove_file(path).map_err(|e| e.to_string())
-            } else {
-                save(&path, b"1")
-            };
-            warning.set_visible(result.is_err());
-            if let Err(e) = result {
-                warning.set_text(&e)
-            }
-        }
-    });
+    let initial = Preferences::load();
+    start.set_active(initial.startup);
     page.append(&start);
-    page.append(&warning);
     page.append(&gtk::Separator::new(Horizontal));
     page.append(&label("Nextcloud", "title-3"));
     page.append(&label(
@@ -116,7 +129,7 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     let line = Row::new(Horizontal, 8);
     let entry = gtk::Entry::builder()
         .hexpand(true)
-        .text(cloud::preferred())
+        .text(&initial.destination)
         .placeholder_text("https://…/remote.php/dav/files/…")
         .build();
     let pick = Button::from_icon_name("folder-open-symbolic");
@@ -142,20 +155,9 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     line.append(&entry);
     line.append(&pick);
     page.append(&line);
-    action(&page, "Guardar", move || {
-        let text = entry.text();
-        let s = text.trim();
-        if s.is_empty() {
-            return save(&cfg().join("nextcloud"), b"");
-        }
-        if s.starts_with('/') && !Path::new(s).is_dir() {
-            return Err(tr("Carpeta no disponible").into());
-        }
-        cloud::prefer(s)
-    });
     page.append(&gtk::Separator::new(Horizontal));
     page.append(&label("Impresoras", "title-3"));
-    let p = print();
+    let p = &initial.printing;
     let names = gtk::StringList::new(&[tr("Predeterminada del sistema")]);
     let printers = gtk::DropDown::new(Some(names.clone()), gtk::Expression::NONE);
     if !p.printer.is_empty() {
@@ -186,23 +188,6 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
     row.append(&gray);
     row.append(&both);
     page.append(&row);
-    action(&page, "Guardar", move || {
-        let i = printers.selected();
-        let printer = if i == 0 {
-            String::new()
-        } else {
-            names.string(i).unwrap_or_default().to_string()
-        };
-        let prefs = Print {
-            printer,
-            grayscale: gray.is_active(),
-            duplex: both.is_active(),
-        };
-        save(
-            &cfg().join("print.json"),
-            &serde_json::to_vec(&prefs).map_err(|e| e.to_string())?,
-        )
-    });
     if glib::find_program_in_path("gnome-control-center").is_some() {
         let b = button(
             "preferences-system-symbolic",
@@ -215,6 +200,79 @@ fn settings(win: &gtk::ApplicationWindow) -> Row {
         });
         page.append(&b)
     }
+    page.append(&gtk::Separator::new(Horizontal));
+    let footer = Row::new(Horizontal, 12);
+    let status = label("", "dim-label");
+    status.set_hexpand(true);
+    status.set_xalign(1.);
+    let apply = Button::with_label(tr("Guardar"));
+    apply.add_css_class("suggested-action");
+    footer.append(&status);
+    footer.append(&apply);
+    page.append(&footer);
+    let timer = Rc::new(std::cell::RefCell::new(None::<glib::SourceId>));
+    let timer_for_clear = timer.clone();
+    let clear = move || {
+        if let Some(id) = timer_for_clear.borrow_mut().take() {
+            id.remove();
+        }
+    };
+    let reset = {
+        let clear = clear.clone();
+        let status = status.clone();
+        move || {
+            clear();
+            status.set_text("");
+        }
+    };
+    for toggle in [&start, &gray, &both] {
+        let reset = reset.clone();
+        toggle.connect_toggled(move |_| reset());
+    }
+    entry.connect_changed({
+        let reset = reset.clone();
+        move |_| reset()
+    });
+    printers.connect_selected_notify(move |_| reset());
+    let before = std::cell::RefCell::new(initial);
+    apply.connect_clicked(move |_| {
+        clear();
+        let i = printers.selected();
+        let prefs = Preferences {
+            startup: start.is_active(),
+            destination: entry.text().trim().to_owned(),
+            printing: Print {
+                printer: if i == 0 {
+                    String::new()
+                } else {
+                    names.string(i).unwrap_or_default().to_string()
+                },
+                grayscale: gray.is_active(),
+                duplex: both.is_active(),
+            },
+        };
+        let result = prefs.apply(&before.borrow());
+        if let Err(e) = result {
+            status.set_css_classes(&["error"]);
+            status.set_text(&e);
+            return;
+        }
+        before.replace(prefs);
+        status.set_css_classes(&["success", "heading"]);
+        status.set_text(tr("Guardado"));
+        let weak = status.downgrade();
+        let timer = timer.clone();
+        let slot = timer.clone();
+        *slot.borrow_mut() = Some(glib::timeout_add_local_once(
+            std::time::Duration::from_secs(2),
+            move || {
+                timer.borrow_mut().take();
+                if let Some(l) = weak.upgrade() {
+                    l.set_text("")
+                }
+            },
+        ));
+    });
     page
 }
 pub fn logo(image: &gtk::Image, show: impl Fn() + 'static) -> Button {
@@ -426,6 +484,31 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_preferences() {
+        let before = Preferences::load();
+        let mut prefs = Preferences {
+            startup: false,
+            destination: "http://invalid".into(),
+            printing: Print {
+                grayscale: true,
+                ..Default::default()
+            },
+        };
+        assert!(prefs.apply(&before).is_err());
+        assert!(enabled() && !print().grayscale);
+        prefs.destination = "https://example.org/dav".into();
+        prefs.apply(&before).unwrap();
+        assert!(!enabled() && print().grayscale);
+        assert_eq!(cloud::preferred(), prefs.destination);
+        cloud::prefer("https://example.org/other").unwrap();
+        let mut next = Preferences::load();
+        next.destination = prefs.destination.clone();
+        next.startup = true;
+        next.apply(&prefs).unwrap();
+        assert!(enabled());
+        assert_eq!(cloud::preferred(), "https://example.org/other");
+    }
     #[test]
     fn history_is_bounded_and_separate() {
         for i in 0..16 {
