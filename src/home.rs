@@ -612,3 +612,48 @@ mod tests {
         assert!(recent("Sheets").is_empty())
     }
 }
+
+#[test]
+#[ignore = "Requires a graphical GTK session or Xvfb"]
+fn language_save_notice() {
+    fn find<T: IsA<gtk::Widget> + Clone>(w: &gtk::Widget) -> Option<T> {
+        if let Ok(child) = w.clone().downcast::<T>() {
+            return Some(child);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            if let Some(result) = find::<T>(&c) {
+                return Some(result);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    gtk::init().unwrap();
+    register_language(Language {
+        choices: &[("es", "Español"), ("en", "English")],
+        current: || "es".into(),
+        write: |code| save(&cfg().join("test-lang"), code.as_bytes()),
+    });
+    let win = gtk::ApplicationWindow::builder().build();
+    let page = settings(&win);
+    win.set_child(Some(&page));
+    win.present();
+    let stack = find::<gtk::Stack>(page.upcast_ref()).unwrap();
+    let general = stack.child_by_name("general").unwrap();
+    let choice = find::<gtk::DropDown>(&general).unwrap();
+    let button = find::<Button>(&page.last_child().unwrap().prev_sibling().unwrap()).unwrap();
+    let has_notice = || gtk::Window::list_toplevels().iter().any(|w| {
+        w.downcast_ref::<gtk::Window>().is_some_and(|w| {
+            w.is_visible() && w.transient_for().as_ref() == Some(win.upcast_ref())
+        })
+    });
+    button.emit_clicked();
+    assert!(!has_notice());
+    choice.set_selected(1);
+    assert!(!has_notice());
+    button.emit_clicked();
+    assert_eq!(fs::read_to_string(cfg().join("test-lang")).unwrap(), "en");
+    assert!(has_notice());
+    win.close();
+}
