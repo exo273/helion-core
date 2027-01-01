@@ -2,7 +2,9 @@
 
 # Helion Core
 
-Biblioteca Rust compartida por [Notes](https://github.com/exo273/helion-notes), [Docs](https://github.com/exo273/helion-docs) y [Slides](https://github.com/exo273/helion-slides). Cada aplicación enlaza una revisión fija. No hay un servicio permanente ni una cuenta Helion.
+Configuración → Estilos permite alternar entre la barra compacta y la cinta GTK. La [guía de la CLI](https://github.com/exo273/helion-suite/blob/main/docs/CLI.md) explica los comandos sin interfaz, las plantillas, la impresión y MCP.
+
+Biblioteca Rust compartida por [Notes](https://github.com/exo273/helion-notes), [Docs](https://github.com/exo273/helion-docs), [Slides](https://github.com/exo273/helion-slides) y [Sheets](https://github.com/exo273/helion-sheets). Cada aplicación enlaza una revisión fija. No hay un servicio permanente ni una cuenta Helion.
 
 ## Uso
 
