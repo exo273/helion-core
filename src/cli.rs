@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 mod print;
+pub mod plan;
 pub type Output = Result<Vec<u8>, String>;
 pub struct Job {
     opt: Options,
